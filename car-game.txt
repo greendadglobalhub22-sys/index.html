@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Three.js Super Drift Racer</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Courier New', Courier, monospace; }
+        #ui { position: absolute; bottom: 20px; left: 20px; color: white; font-size: 24px; pointer-events: none; }
+        #timerUI { position: absolute; top: 20px; right: 20px; color: #00ff00; font-size: 28px; text-align: right; }
+        #instructions { position: absolute; top: 20px; left: 20px; color: rgba(255,255,255,0.7); font-size: 14px; }
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+    <div id="instructions">W/A/S/D - Drive | SPACE - Nitro | R - Reset</div>
+    <div id="ui">SPEED: <span id="speedVal">0</span> km/h</div>
+    <div id="timerUI">
+        TIME: <span id="timeVal">0.00</span>s<br>
+        BEST: <span id="bestVal">--</span>s
+    </div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // --- SCENE SETUP ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87ceeb);
+        scene.fog = new THREE.Fog(0x87ceeb, 50, 150);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // --- LIGHTING ---
+        const ambient = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambient);
+        const sun = new THREE.DirectionalLight(0xffffff, 1);
+        sun.position.set(10, 20, 10);
+        scene.add(sun);
+
+        // --- GROUND & TRACK ---
+        const ground = new THREE.Mesh(
+            new THREE.PlaneGeometry(1000, 1000),
+            new THREE.MeshStandardMaterial({ color: 0x222222 })
+        );
+        ground.rotation.x = -Math.PI / 2;
+        scene.add(ground);
+
+        // Finish Line
+        const finishLine = new THREE.Mesh(
+            new THREE.PlaneGeometry(20, 4),
+            new THREE.MeshStandardMaterial({ color: 0x00ff00, emissive: 0x00ff00, emissiveIntensity: 0.5 })
+        );
+        finishLine.rotation.x = -Math.PI / 2;
+        finishLine.position.set(0, 0.05, -200);
+        scene.add(finishLine);
+
+        // --- CAR ASSEMBLY ---
+        const car = new THREE.Group();
+        scene.add(car);
+
+        const body = new THREE.Mesh(
+            new THREE.BoxGeometry(2, 0.8, 4),
+            new THREE.MeshStandardMaterial({ color: 0xff0000 })
+        );
+        body.position.y = 0.6;
+        car.add(body);
+
+        const wheels = [];
+        const wheelGeo = new THREE.CylinderGeometry(0.4, 0.4, 0.5, 16);
+        const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111111 });
+        const wheelPositions = [[1.1, 0.4, 1.2], [-1.1, 0.4, 1.2], [1.1, 0.4, -1.2], [-1.1, 0.4, -1.2]];
+        
+        wheelPositions.forEach(pos => {
+            const w = new THREE.Mesh(wheelGeo, wheelMat);
+            w.rotation.z = Math.PI / 2;
+            w.position.set(...pos);
+            wheels.push(w);
+            car.add(w);
+        });
+
+        // --- MINIMAP ---
+        const mapSize = 150;
+        const miniMapCam = new THREE.OrthographicCamera(-100, 100, 100, -100, 1, 500);
+        miniMapCam.position.y = 100;
+        miniMapCam.lookAt(0, 0, 0);
+
+        // --- STATE & CONTROLS ---
+        let speed = 0, turn = 0, startTime = null, raceActive = false;
+        const keys = {};
+        let highScore = localStorage.getItem('bestLap') || Infinity;
+        document.getElementById('bestVal').innerText = highScore === Infinity ? "--" : highScore;
+
+        window.addEventListener("keydown", e => keys[e.key.toLowerCase()] = true);
+        window.addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+
+        // --- ANIMATION LOOP ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // 1. Physics & Movement
+            if (keys['w']) speed = Math.min(speed + 0.01, keys[' '] ? 1.5 : 0.8);
+            if (keys['s']) speed = Math.max(speed - 0.02, -0.3);
+            if (!keys['w'] && !keys['s']) speed *= 0.97;
+
+            if (keys['a']) turn = THREE.MathUtils.lerp(turn, 0.04, 0.1);
+            else if (keys['d']) turn = THREE.MathUtils.lerp(turn, -0.04, 0.1);
+            else turn *= 0.9;
+
+            car.rotation.y += turn * speed;
+            car.translateZ(speed);
+
+            // 2. Visual Polish
+            wheels.forEach(w => w.rotation.x += speed); // Spin wheels
+            body.rotation.z = -turn * speed * 2; // Body lean
+            camera.fov = THREE.MathUtils.lerp(camera.fov, keys[' '] ? 90 : 75, 0.1);
+            camera.updateProjectionMatrix();
+
+            // 3. Camera Follow
+            const offset = new THREE.Vector3(0, 5, -10).applyMatrix4(car.matrixWorld);
+            camera.position.lerp(offset, 0.1);
+            camera.lookAt(car.position);
+
+            // 4. Timer & Race Logic
+            if (speed !== 0 && !raceActive && startTime === null) {
+                raceActive = true;
+                startTime = Date.now();
+            }
+
+            if (raceActive) {
+                const now = ((Date.now() - startTime) / 1000).toFixed(2);
+                document.getElementById('timeVal').innerText = now;
+
+                if (car.position.z < -200) {
+                    raceActive = false;
+                    if (now < highScore) {
+                        highScore = now;
+                        localStorage.setItem('bestLap', highScore);
+                        document.getElementById('bestVal').innerText = highScore;
+                    }
+                }
+            }
+
+            if (keys['r']) location.reload();
+
+            // 5. Dual Render (Main + Map)
+            renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+            renderer.render(scene, camera);
+
+            renderer.setScissorTest(true);
+            renderer.setScissor(window.innerWidth - mapSize - 20, window.innerHeight - mapSize - 20, mapSize, mapSize);
+            renderer.setViewport(window.innerWidth - mapSize - 20, window.innerHeight - mapSize - 20, mapSize, mapSize);
+            miniMapCam.position.set(car.position.x, 100, car.position.z);
+            renderer.render(scene, miniMapCam);
+            renderer.setScissorTest(false);
+
+            document.getElementById('speedVal').innerText = Math.round(Math.abs(speed) * 150);
+        }
+
+        animate();
+    </script>
+</body>
+</html>
